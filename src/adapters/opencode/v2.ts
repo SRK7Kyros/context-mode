@@ -235,13 +235,26 @@ function createChatMessageAdapter(hooks: V1Hooks) {
   };
 }
 
+/**
+ * Who writes the compaction summary.
+ *
+ * - "harness" (default): the host's own compaction agent writes it. The v1 handler still runs for
+ *   its side effects (resume row + compact counter), but `event.result` is never set.
+ * - "snapshot": the pre-2026-11-20 behaviour, where the deterministic `<session_resume>` snapshot
+ *   IS the summary. Opt-in via plugin options `{ compactionSummary: "snapshot" }`.
+ */
+type CompactionSummaryMode = "harness" | "snapshot";
+
 /** v1 `experimental.session.compacting` -> v2 `session.hook("compaction")`. */
-function createCompactingAdapter(hooks: V1Hooks) {
+function createCompactingAdapter(hooks: V1Hooks, summaryMode: CompactionSummaryMode) {
   return async (event: V2CompactionEvent): Promise<void> => {
     const handler = hooks["experimental.session.compacting"];
     if (!handler) return;
     const output: CompactingOut = { context: [] };
     const snapshot = await handler({ sessionID: event.sessionID } as Parameters<typeof handler>[0], output);
+
+    if (summaryMode !== "snapshot") return;
+
     // The handler returns the resume snapshot and also pushes it onto output.context, so
     // entry !== snapshot drops that duplicate. Re-including it doubled the compaction summary,
     // which then exceeded the model's compaction ceiling and re-triggered compaction forever.
@@ -301,6 +314,8 @@ function argsToJsonSchema(args: unknown): Record<string, unknown> {
  */
 export async function setup(ctx: V2SetupContext): Promise<V2Cleanup> {
   const hooks = await createContextModePlugin({ directory: ctx.location.directory } as never);
+  const summaryMode: CompactionSummaryMode =
+    ctx.options?.compactionSummary === "snapshot" ? "snapshot" : "harness";
   const registrations: V2Registration[] = [];
 
   const record = async (registration: Promise<V2Registration>): Promise<void> => {
@@ -312,7 +327,7 @@ export async function setup(ctx: V2SetupContext): Promise<V2Cleanup> {
   await record(ctx.tool.transform(createToolTransformAdapter(hooks) as never));
   await record(ctx.session.hook("context", createSystemTransformAdapter(hooks) as never));
   await record(ctx.session.hook("prompt", createChatMessageAdapter(hooks) as never));
-  await record(ctx.session.hook("compaction", createCompactingAdapter(hooks) as never));
+  await record(ctx.session.hook("compaction", createCompactingAdapter(hooks, summaryMode) as never));
   const subscription = startEventSubscription(hooks, ctx);
 
   return async () => {
