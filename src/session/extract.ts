@@ -162,6 +162,22 @@ function isPlanFilePath(filePath: string): boolean {
   return /(?:^|[/\\])\.claude[/\\]plans[/\\]/.test(filePath);
 }
 
+/**
+ * Resolve the file path out of a hook payload's `tool_input`.
+ *
+ * Platforms disagree on the key: Claude Code / Qwen / Gemini / Antigravity hooks
+ * send `file_path`, some agent SDKs send `filePath`, and **OpenCode's native tools
+ * (`read`, `edit`, `write`) send `path`** — measured 2026-11-24 on 2.3.0-fork and
+ * 2.4.1 core (1 315 calls: read 277+588, edit 272+648, write 77+79; zero `filePath`).
+ *
+ * Reading only `file_path` is why `edit` produced rows with `data: ""` for months
+ * while `read`/`write` produced none at all (absent from TOOL_NAME_NORMALIZE).
+ * `file_path` stays first so no other platform's behaviour can change.
+ */
+function resolveToolPath(toolInput: Record<string, unknown>): string {
+  return String(toolInput["file_path"] ?? toolInput["filePath"] ?? toolInput["path"] ?? "");
+}
+
 // ── Category extractors ────────────────────────────────────────────────────
 
 /**
@@ -178,7 +194,7 @@ function extractFileAndRule(input: HookInput): SessionEvent[] {
   const events: SessionEvent[] = [];
 
   if (tool_name === "Read") {
-    const filePath = String(tool_input["file_path"] ?? "");
+    const filePath = resolveToolPath(tool_input);
 
     // Rule detection — covers every supported platform's instruction
     // file convention plus per-user memory directories. Hardcoding here
@@ -229,7 +245,7 @@ function extractFileAndRule(input: HookInput): SessionEvent[] {
   }
 
   if (tool_name === "Edit") {
-    const filePath = String(tool_input["file_path"] ?? "");
+    const filePath = resolveToolPath(tool_input);
     events.push({
       type: "file_edit",
       category: "file",
@@ -251,7 +267,7 @@ function extractFileAndRule(input: HookInput): SessionEvent[] {
   }
 
   if (tool_name === "Write") {
-    const filePath = String(tool_input["file_path"] ?? "");
+    const filePath = resolveToolPath(tool_input);
     events.push({
       type: "file_write",
       category: "file",
@@ -2676,6 +2692,8 @@ const TOOL_NAME_NORMALIZE: Record<string, string> = {
   // OpenCode native names
   bash: "Bash",
   view: "Read",
+  read: "Read",
+  write: "Write",
   grep: "Grep",
   fetch: "WebFetch",
   // Codex CLI
