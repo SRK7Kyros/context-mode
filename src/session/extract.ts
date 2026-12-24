@@ -162,22 +162,6 @@ function isPlanFilePath(filePath: string): boolean {
   return /(?:^|[/\\])\.claude[/\\]plans[/\\]/.test(filePath);
 }
 
-/**
- * Resolve the file path out of a hook payload's `tool_input`.
- *
- * Platforms disagree on the key: Claude Code / Qwen / Gemini / Antigravity hooks
- * send `file_path`, some agent SDKs send `filePath`, and **OpenCode's native tools
- * (`read`, `edit`, `write`) send `path`** — measured 2026-11-24 on 2.3.0-fork and
- * 2.4.1 core (1 315 calls: read 277+588, edit 272+648, write 77+79; zero `filePath`).
- *
- * Reading only `file_path` is why `edit` produced rows with `data: ""` for months
- * while `read`/`write` produced none at all (absent from TOOL_NAME_NORMALIZE).
- * `file_path` stays first so no other platform's behaviour can change.
- */
-function resolveToolPath(toolInput: Record<string, unknown>): string {
-  return String(toolInput["file_path"] ?? toolInput["filePath"] ?? toolInput["path"] ?? "");
-}
-
 // ── Category extractors ────────────────────────────────────────────────────
 
 /**
@@ -319,6 +303,23 @@ function extractFileAndRule(input: HookInput): SessionEvent[] {
   }
 
   return events;
+}
+
+/**
+ * Resolve the file path from a tool call's raw arguments.
+ *
+ * The extractor branches on canonical Claude Code tool names, but the argument
+ * key is not canonical across platforms: Claude/Qwen hooks send `file_path`,
+ * OpenCode sends `path` (measured over 1,315 read/edit/write calls on 2.4.1 and
+ * 626 on 2.3.0-fork - zero occurrences of either other key), and one upstream
+ * `plugin/write.ts` declaration uses `filePath`. Reading only `file_path` made
+ * every OpenCode `edit` emit a file_edit event with `data: ""` - the event fired
+ * and the path was lost, which looks healed if you count rows instead of paths.
+ */
+function resolveToolPath(toolInput: Record<string, unknown>): string {
+  const candidate =
+    toolInput["file_path"] ?? toolInput["filePath"] ?? toolInput["path"] ?? "";
+  return String(candidate);
 }
 
 /**

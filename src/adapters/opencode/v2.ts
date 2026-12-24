@@ -238,10 +238,11 @@ function createChatMessageAdapter(hooks: V1Hooks) {
 /**
  * Who writes the compaction summary.
  *
- * - "harness" (default): the host's own compaction agent writes it. The v1 handler still runs for
- *   its side effects (resume row + compact counter), but `event.result` is never set.
- * - "snapshot": the pre-2026-11-20 behaviour, where the deterministic `<session_resume>` snapshot
- *   IS the summary. Opt-in via plugin options `{ compactionSummary: "snapshot" }`.
+ * - `"harness"` (default): the host's own compaction agent writes it. We still run the v1
+ *   handler for its side effects (resume row + compact counter), but never touch
+ *   `event.result`.
+ * - `"snapshot"`: the pre-2026-11-20 behaviour, where the deterministic `<session_resume>`
+ *   snapshot IS the summary. Opt-in via plugin options `{ compactionSummary: "snapshot" }`.
  */
 type CompactionSummaryMode = "harness" | "snapshot";
 
@@ -253,6 +254,15 @@ function createCompactingAdapter(hooks: V1Hooks, summaryMode: CompactionSummaryM
     const output: CompactingOut = { context: [] };
     const snapshot = await handler({ sessionID: event.sessionID } as Parameters<typeof handler>[0], output);
 
+    // ALWAYS run the handler: it persists the resume row and bumps the compact counter, which a
+    // later *different* session claims back through claimLatestUnconsumedResume. Whether it also
+    // supplies the summary is a separate decision, and supplying it REPLACES the host summariser
+    // (event.result is the summary override, not extra prompt context).
+    //
+    // Measured on desktop-1ehvj82, 2026-11-20: with the override in place every one of the 25
+    // newest `compaction` rows in the host DB was pure `<session_resume>` XML - no prose, no
+    // tokens, no cost recorded - i.e. no model ever ran for a summary. Returning early here is
+    // what lets the host write one.
     if (summaryMode !== "snapshot") return;
 
     // The handler returns the resume snapshot and also pushes it onto output.context, so
